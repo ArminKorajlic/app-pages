@@ -50,6 +50,12 @@ export function makeStorage(appId, token) {
   }
 
   async function setJSON(path, value) {
+    // Preserve the queued/synced contract, but propagate server refusals.
+    // A string artifact value is still JSON, not a raw text file.
+    if (typeof runtime?.durableWrite === 'function') {
+      const result = await runtime.durableWrite(path, value, { kind: 'json' })
+      return result.durability === 'queued' ? { queued: true } : { synced: true }
+    }
     if (runtime?.set) return runtime.set(path, value)
     const response = await fetch(`/api/storage/apps/${appId}/${path}`, {
       method: 'PUT',
