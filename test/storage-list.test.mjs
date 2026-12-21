@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadChatTitles, makeStorage } from '../storage.js'
+import { knownCatalog, readFolder } from '../ui/catalogSnapshot.js'
+import { friendlyLoadError } from '../domain.js'
 
 const file = { type: 'file', name: 'one.json' }
 
@@ -61,4 +63,38 @@ test('a chat cursor must progress even when each page has an items array', async
   }))
   await assert.rejects(loadChatTitles('fixture'), /cursor/i)
   assert.equal(calls, 2)
+})
+
+function partialDevice(folders) {
+  globalThis.window = { mobius: { storage: {
+    list: async prefix => folders[prefix] || [],
+    listWithStatus: async prefix => ({ entries: folders[prefix] || [], complete: false, source: 'derived' }),
+  } } }
+}
+
+test('the gallery still shows pages this device knows when the folder is only partly known', async t => {
+  const page = { id: 'kept-page', title: 'Kept' }
+  partialDevice({ 'artifacts/': [{ type: 'file', name: 'kept-page.json', path: 'artifacts/kept-page.json', content: page }] })
+  t.after(() => { delete globalThis.window })
+  const storage = makeStorage(1, 'fixture')
+  const catalog = await readFolder(storage, 'artifacts/')
+  assert.deepEqual(catalog, { records: [page], complete: false })
+  assert.deepEqual(knownCatalog(catalog.records, catalog.complete), { records: [page], partial: true })
+  // Membership-dependent callers still refuse the same partial folder.
+  await assert.rejects(storage.list('artifacts/'), /incomplete/i)
+})
+
+test('a partly known shares folder keeps the badges it does know', async t => {
+  const share = { project_id: 'kept-page', published: true }
+  partialDevice({ 'shares/': [{ type: 'file', name: 'kept-page.json', path: 'shares/kept-page.json', content: share }] })
+  t.after(() => { delete globalThis.window })
+  assert.deepEqual((await readFolder(makeStorage(1, 'fixture'), 'shares/')).records, [share])
+})
+
+test('a cold cache is reported as unreachable, never as an empty catalog', () => {
+  assert.throws(() => knownCatalog([], false), error => {
+    assert.match(friendlyLoadError(error), /couldn.t reach/)
+    return true
+  })
+  assert.deepEqual(knownCatalog([], true), { records: [], partial: false })
 })

@@ -93,16 +93,15 @@ export function makeStorage(appId, token) {
     return { synced: true }
   }
 
-  async function list(prefix = '', options = {}) {
-    // list() alone discards whether the device has seen the whole folder.
+  // complete:false is what this device knows of the folder: enough to show,
+  // never proof that anything else is absent.
+  async function listWithStatus(prefix = '', options = {}) {
     if (runtime?.listWithStatus) {
       const listing = await runtime.listWithStatus(prefix, options)
-      if (!Array.isArray(listing?.entries) || (listing.complete !== true && listing.source !== 'legacy')) {
-        throw new Error('Incomplete folder listing.')
-      }
-      return listing.entries
+      if (!Array.isArray(listing?.entries)) throw new Error('Incomplete folder listing.')
+      return { entries: listing.entries, complete: listing.complete === true || listing.source === 'legacy' }
     }
-    if (runtime?.list) return runtime.list(prefix, options)
+    if (runtime?.list) return { entries: await runtime.list(prefix, options), complete: true }
     const entries = []
     const cursors = new Set()
     let cursor = null
@@ -121,7 +120,14 @@ export function makeStorage(appId, token) {
         cursors.add(cursor)
       }
     } while (cursor)
-    return entries
+    return { entries, complete: true }
+  }
+
+  // Callers that act on membership (the key list) need the whole folder.
+  async function list(prefix = '', options = {}) {
+    const listing = await listWithStatus(prefix, options)
+    if (!listing.complete) throw new Error('Incomplete folder listing.')
+    return listing.entries
   }
 
   function subscribe(path, callback) {
@@ -198,6 +204,7 @@ export function makeStorage(appId, token) {
     setBlob,
     remove,
     list,
+    listWithStatus,
     subscribe,
     removeFolder,
     publish,
