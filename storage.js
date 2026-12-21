@@ -206,10 +206,12 @@ export function makeStorage(appId, token) {
   }
 }
 
-async function chatLogPage(token, params) {
+async function chatLogPage(token, params, signal) {
   const response = await fetch(`/api/chat-logs?${new URLSearchParams(params)}`, {
     headers: { Authorization: `Bearer ${token}` },
+    signal,
   })
+  // A denial is one-way: no lookup that started earlier may undo it.
   if (response.status === 403) chatTitlePermission = 'forbidden'
   return response
 }
@@ -224,16 +226,30 @@ function chatTitleOf(item) {
   return String(item.title || 'Untitled chat')
 }
 
+const FORBIDDEN_CHAT_TITLE = Object.freeze({ permission: 'forbidden', title: null })
+
+// The next page of a newest-first walk. The platform's `next_before` keyset
+// cannot skip a chat when one ahead of it leaves the list between requests;
+// servers that predate it still page by offset.
+function nextChatLogPage(page) {
+  const before = page?.next_before
+  if (before?.recency_at && before?.id) {
+    return { limit: '100', before_recency: String(before.recency_at), before_id: String(before.id) }
+  }
+  const cursor = page?.next_cursor
+  return cursor === null || cursor === undefined ? null : { limit: '100', cursor: String(cursor) }
+}
+
 // One chat's title from the redacted chat list. Missing (deleted or hidden)
 // chats read as null exactly as before, after the whole list was walked.
-async function findChatTitle(token, chatId) {
+async function findChatTitle(token, chatId, signal) {
   if (chatPlaces.has(chatId)) {
     const before = chatPlaces.get(chatId)
     const params = before
       ? { limit: '1', before_recency: before.recency_at, before_id: before.id }
       : { limit: '1', cursor: '0' }
-    const response = await chatLogPage(token, params)
-    if (response.status === 403) return { permission: 'forbidden', title: null }
+    const response = await chatLogPage(token, params, signal)
+    if (response.status === 403) return FORBIDDEN_CHAT_TITLE
     if (response.ok) {
       const page = await response.json()
       const item = Array.isArray(page.items) ? page.items[0] : null
@@ -241,11 +257,13 @@ async function findChatTitle(token, chatId) {
     }
     chatPlaces.delete(chatId)
   }
-  let cursor = 0
+  let params = { limit: '100', cursor: '0' }
   let previous = null
-  do {
-    const response = await chatLogPage(token, { limit: '100', cursor: String(cursor) })
-    if (response.status === 403) return { permission: 'forbidden', title: null }
+  while (params) {
+    signal.throwIfAborted()
+    if (chatTitlePermission === 'forbidden') return FORBIDDEN_CHAT_TITLE
+    const response = await chatLogPage(token, params, signal)
+    if (response.status === 403) return FORBIDDEN_CHAT_TITLE
     if (!response.ok) throw new Error(`Could not load chat titles (${response.status}).`)
     const page = await response.json()
     for (const item of Array.isArray(page.items) ? page.items : []) {
@@ -253,22 +271,58 @@ async function findChatTitle(token, chatId) {
       if (String(item.id) === chatId) {
         if (!previous) rememberChatPlace(chatId, null)
         else if (previous.recency_at) rememberChatPlace(chatId, { recency_at: String(previous.recency_at), id: String(previous.id) })
-        chatTitlePermission = 'allowed'
         return { permission: 'allowed', title: chatTitleOf(item) }
       }
       previous = item
     }
-    cursor = page.next_cursor
-  } while (cursor !== null && cursor !== undefined)
-  chatTitlePermission = 'allowed'
+    params = nextChatLogPage(page)
+  }
   return { permission: 'allowed', title: null }
 }
 
-export async function loadChatTitle(token, chatId) {
-  if (chatTitlePermission === 'forbidden') return { permission: 'forbidden', title: null }
+function abortReason(signal) {
+  return signal.reason ?? new DOMException('The chat title lookup was abandoned.', 'AbortError')
+}
+
+// Opens of one chat share one lookup. A reader that passes `signal` leaves
+// when it aborts; once every reader has left, the lookup stops paging instead
+// of walking the rest of the list for nobody. A denial observed by any lookup
+// wins over a result still in flight.
+export function loadChatTitle(token, chatId, { signal } = {}) {
+  if (chatTitlePermission === 'forbidden') return Promise.resolve(FORBIDDEN_CHAT_TITLE)
+  if (signal?.aborted) return Promise.reject(abortReason(signal))
   const key = String(chatId)
-  if (chatTitleLoads.has(key)) return chatTitleLoads.get(key)
-  const load = findChatTitle(token, key).finally(() => { chatTitleLoads.delete(key) })
-  chatTitleLoads.set(key, load)
-  return load
+  let load = chatTitleLoads.get(key)
+  if (!load) {
+    const controller = new AbortController()
+    load = { controller, readers: 0 }
+    load.promise = findChatTitle(token, key, controller.signal)
+      .then(result => (chatTitlePermission === 'forbidden' ? FORBIDDEN_CHAT_TITLE : result))
+      .finally(() => { if (chatTitleLoads.get(key) === load) chatTitleLoads.delete(key) })
+    // Settles unobserved when every reader has left.
+    load.promise.catch(() => {})
+    chatTitleLoads.set(key, load)
+  }
+  load.readers += 1
+  if (!signal) return load.promise
+  const shared = load
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      reject(abortReason(signal))
+      shared.readers -= 1
+      if (shared.readers > 0) return
+      if (chatTitleLoads.get(key) === shared) chatTitleLoads.delete(key)
+      shared.controller.abort()
+    }
+    signal.addEventListener('abort', leave, { once: true })
+    shared.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave))
+  })
+}
+
+// The origin-chat state Detail shows for `chatId`: a result that belongs to
+// another (or no) chat is still loading, never a deleted chat.
+export function originChatInfo(chatId, info) {
+  if (!chatId) return { permission: 'allowed', title: null }
+  if (info?.chatId !== String(chatId)) return { permission: 'loading', title: null }
+  return { permission: info.permission, title: info.title || null }
 }

@@ -7,7 +7,7 @@ import {
   stoppedShare,
   versionPath,
 } from '../domain.js'
-import { loadChatTitle } from '../storage.js'
+import { loadChatTitle, originChatInfo } from '../storage.js'
 import {
   ARTIFACT_PREVIEW_FILENAME,
   artifactLinkPreviewMetadata,
@@ -66,7 +66,7 @@ export function Detail({ artifactId, storage, token, onPreviewFrame, onClose, on
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [busy, setBusy] = useState('')
   const [toast, setToast] = useState(null)
-  const [chatInfo, setChatInfo] = useState({ permission: 'loading', title: null })
+  const [chatTitleResult, setChatTitleResult] = useState(null)
   const detailSyncRef = useRef(null)
 
   const showToast = useCallback((message, tone = '') => {
@@ -156,20 +156,19 @@ export function Detail({ artifactId, storage, token, onPreviewFrame, onClose, on
   }, [artifactId, showToast, storage])
 
   useEffect(() => {
-    if (!record?.chat_id) {
-      setChatInfo({ permission: 'allowed', title: null })
-      return undefined
-    }
-    let active = true
-    loadChatTitle(token, record.chat_id)
+    if (!record?.chat_id) return undefined
+    const chatId = String(record.chat_id)
+    const leave = new AbortController()
+    loadChatTitle(token, chatId, { signal: leave.signal })
       .then(({ permission, title }) => {
-        if (active) setChatInfo({ permission, title: title || null })
+        if (!leave.signal.aborted) setChatTitleResult({ chatId, permission, title })
       })
       .catch(() => {
-        if (active) setChatInfo({ permission: 'error', title: null })
+        if (!leave.signal.aborted) setChatTitleResult({ chatId, permission: 'error', title: null })
       })
-    return () => { active = false }
+    return () => leave.abort()
   }, [record?.chat_id, token])
+  const chatInfo = originChatInfo(record?.chat_id, chatTitleResult)
 
   const currentVersion = Number(record?.current_version) || 1
   const previewVersion = selectedVersion || currentVersion
