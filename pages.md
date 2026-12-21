@@ -308,6 +308,13 @@ the app's Share sheet.
   one unescaped apostrophe closing a single-quoted string stops the whole
   inline `<script>` from running and the page renders blank. Before publishing
   a page with non-trivial inline JS, syntax-check it (recipe below).
+- **In-page navigation.** The preview frame is a sandbox whose document has no
+  address of its own, so `history.pushState` and `replaceState` throw a
+  `SecurityError` whenever they are given a URL, even `'#3'`. A click on
+  `<a href="#x">` only scrolls there: no `hashchange` fires and `:target` never
+  matches. For slides, tabs or other in-page routing, keep the state in
+  JavaScript, set `location.hash` when the address should change, and make
+  sure a failed call still leaves the first view showing.
 - **Lean.** Keep the file well under 50 MB (large `data:` assets count) — the
   storage tree is capped at 1 GB; prefer SVG and generated canvas over big
   base64 blobs.
