@@ -314,9 +314,10 @@ the app's Share sheet.
   `history.pushState` and `replaceState` throw a `SecurityError` for a relative
   URL such as `'#3'`. A click on `<a href="#x">` only scrolls there: no
   `hashchange` fires and `:target` never matches. Set `location.hash` only when
-  the partner wants Back to step through views: each new value adds a history
-  entry (as does `pushState` without a URL), which Back visits before it leaves
-  the page, and the browser's address bar still does not show the view.
+  the partner wants Back to step through views: changes after load can add
+  history entries, while writes during startup may replace the current one, so
+  don't promise that Back visits every view. `pushState` without a URL adds an
+  entry too, and the browser's address bar still does not show the view.
 - **Lean.** Keep the file well under 50 MB (large `data:` assets count) — the
   storage tree is capped at 1 GB; prefer SVG and generated canvas over big
   base64 blobs.
